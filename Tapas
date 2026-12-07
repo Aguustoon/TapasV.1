@@ -1,0 +1,188 @@
+<!doctype html>
+<html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Tapas MP3</title>
+<style>
+:root{color-scheme:light}body{margin:0}[hidden]{display:none!important}
+/* una columna: elegir, tocar la tapa, guardar */
+:root{--bg:#f3f4f8;--card:#fff;--fg:#171a2b;--mut:#5d627a;--line:#d9dbe6;--acc:#4538d6;--on:#fff}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#11131f;--card:#1b1e2e;--fg:#eef0fa;--mut:#a2a7c0;--line:#31364d;--acc:#9d94ff;--on:#14122e;color-scheme:dark}}
+:root[data-theme="dark"]{--bg:#11131f;--card:#1b1e2e;--fg:#eef0fa;--mut:#a2a7c0;--line:#31364d;--acc:#9d94ff;--on:#14122e;color-scheme:dark}
+body{background:var(--bg);color:var(--fg);font:16px/1.45 system-ui,sans-serif}
+main{max-width:420px;margin:auto;padding-block:24px;padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px));display:flex;flex-direction:column;gap:14px}
+h1{margin:0;font-size:26px}p{margin:0;color:var(--mut)}
+input[type=file]{position:absolute;opacity:0;width:1px;height:1px}
+.btn,button{display:block;box-sizing:border-box;width:100%;padding:14px;border-radius:10px;border:1px solid var(--acc);background:var(--acc);color:var(--on);font:600 16px system-ui,sans-serif;text-align:center;cursor:pointer}
+button:disabled{opacity:.5}
+.sec{background:transparent;color:var(--acc)}
+input:focus-visible+label,button:focus-visible{outline:3px solid var(--fg);outline-offset:2px}
+#lista{display:flex;flex-direction:column;gap:6px;max-height:220px;overflow:auto}
+#lista button{background:var(--card);color:var(--fg);border-color:var(--line);text-align:left;font-weight:400;overflow-wrap:anywhere;flex:none}
+#lista button[aria-current=true]{border-color:var(--acc);border-width:2px}
+#editor{display:flex;flex-direction:column;gap:12px}
+#tapa{width:100%;aspect-ratio:1;border-radius:12px;background:var(--card);border:1px dashed var(--line);display:grid;place-items:center;overflow:hidden;color:var(--mut)}
+#tapa img{width:100%;height:100%;object-fit:cover}
+.campo{display:flex;flex-direction:column;gap:4px;color:var(--mut);font-size:14px}
+.campo input{padding:12px;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--fg);font-size:16px}
+#estado{color:var(--fg);min-height:1.4em}
+</style>
+</head><body><main>
+<h1>Tapas MP3</h1>
+<p>Cambiá la foto y el nombre de tus canciones. Todo se hace en tu teléfono, los archivos no se suben a ningún lado.</p>
+<button id="mp3">Elegir canciones</button>
+<div id="lista"></div>
+<div id="editor" hidden>
+  <div id="tapa"></div>
+  <input type="file" id="foto" accept="image/*"><label class="btn sec" for="foto">Cambiar foto</label>
+  <label class="campo">Nombre de la canción<input id="titulo"></label>
+  <label class="campo">Artista<input id="artista"></label>
+  <button id="guardar">Guardar canción</button>
+</div>
+<p id="estado" role="status"></p>
+</main>
+<script>
+const $=id=>document.getElementById(id);
+const ss=(b,o)=>(b[o]&127)<<21|(b[o+1]&127)<<14|(b[o+2]&127)<<7|(b[o+3]&127);
+const be=(b,o,n=4)=>{let v=0;for(let i=0;i<n;i++)v=v*256+b[o+i];return v};
+const str=(b,o,n)=>String.fromCharCode(...b.subarray(o,o+n));
+const unsync=b=>{const r=[];for(let i=0;i<b.length;i++){r.push(b[i]);if(b[i]===255&&b[i+1]===0)i++}return new Uint8Array(r)};
+const cat=a=>{const r=new Uint8Array(a.reduce((n,x)=>n+x.length,0));let o=0;for(const x of a){r.set(x,o);o+=x.length}return r};
+const V22={TT2:'TIT2',TP1:'TPE1',TP2:'TPE2',TAL:'TALB',TRK:'TRCK',TPA:'TPOS',TYE:'TYER',TCO:'TCON',TCM:'TCOM',PIC:'APIC'};
+
+function leer(buf){
+  const t={ver:3,frames:[],ini:0,fin:buf.length,v1:null};
+  if(str(buf,0,3)==='ID3'){
+    const ver=buf[3],fl=buf[5];
+    if(ver<2||ver>4)throw new Error('formato de etiquetas no soportado');
+    const size=ss(buf,6);
+    t.ini=10+size+(ver===4&&fl&16?10:0);
+    t.ver=ver===4?4:3;
+    let d=buf.subarray(10,10+size);
+    if(ver<4&&fl&128)d=unsync(d);
+    let o=0;
+    if(ver>2&&fl&64)o=ver===3?be(d,0)+4:ss(d,0);
+    const hl=ver===2?6:10,il=ver===2?3:4;
+    const valido=p=>p>=d.length||d[p]===0||/^[A-Z0-9]{4}$/.test(str(d,p,4));
+    while(o+hl<=d.length&&d[o]){
+      let id=str(d,o,il),n=ver===2?be(d,o+3,3):ver===3?be(d,o+4):ss(d,o+4);
+      if(ver===4&&!valido(o+10+n)&&valido(o+10+be(d,o+4)))n=be(d,o+4); // tags mal escritos
+      if(n<=0||o+hl+n>d.length)break;
+      let data=d.slice(o+hl,o+hl+n),flags=ver===2?[0,0]:[d[o+8],d[o+9]];
+      if(ver===4&&fl&128)flags[1]|=2;
+      o+=hl+n;
+      if(ver===2){
+        id=V22[id];if(!id)continue;
+        if(id==='APIC'){const mime=str(data,1,3)==='PNG'?'image/png':'image/jpeg';
+          data=cat([data.subarray(0,1),new TextEncoder().encode(mime+'\0'),data.subarray(4)]);}
+      }
+      t.frames.push({id,flags,data});
+    }
+  }
+  if(buf.length>=128&&str(buf,buf.length-128,3)==='TAG'){
+    t.fin-=128;
+    const l=(o,n)=>new TextDecoder('latin1').decode(buf.subarray(t.fin+o,t.fin+o+n)).split('\0')[0].trim();
+    t.v1={TIT2:l(3,30),TPE1:l(33,30),TALB:l(63,30)};
+  }
+  return t;
+}
+function cuerpo(f,ver){
+  let d=f.data;
+  if(ver===4){if(f.flags[1]&2)d=unsync(d);if(f.flags[1]&1)d=d.subarray(4);}
+  return d;
+}
+function texto(t,id){
+  const f=t.frames.find(f=>f.id===id);
+  if(!f)return t.v1?.[id]||'';
+  const d=cuerpo(f,t.ver),e=d[0];
+  let enc=['latin1','utf-16le','utf-16be','utf-8'][e]||'latin1';
+  if(e===1&&d[1]===254&&d[2]===255)enc='utf-16be';
+  return new TextDecoder(enc).decode(d.subarray(1)).split('\0')[0];
+}
+function imagen(t){
+  const fs=t.frames.filter(f=>f.id==='APIC');if(!fs.length)return null;
+  const d=cuerpo(fs[0],t.ver),e=d[0];
+  let i=d.indexOf(0,1);const mime=str(d,1,i-1);i+=2;
+  if(e===1||e===2){while(i<d.length&&(d[i]||d[i+1]))i+=2;i+=2}else i=d.indexOf(0,i)+1;
+  return new Blob([d.slice(i)],{type:mime.includes('/')?mime:'image/jpeg'});
+}
+function frameTexto(id,s,ver){
+  let data;
+  if(ver===4)data=cat([[3],new TextEncoder().encode(s)]);
+  else{const u=[1,255,254];for(let i=0;i<s.length;i++){const c=s.charCodeAt(i);u.push(c&255,c>>8)}data=new Uint8Array(u)}
+  return {id,flags:[0,0],data};
+}
+// cambios: {TIT2?, TPE1?, foto?: Uint8Array JPEG}
+function escribir(buf,t,c){
+  let fr=t.frames.slice();
+  const poner=(id,f)=>{fr=fr.filter(x=>x.id!==id);if(f)fr.push(f)};
+  for(const id of ['TIT2','TPE1'])if(id in c)poner(id,c[id]?frameTexto(id,c[id],t.ver):null);
+  if(t.v1)for(const [id,s] of Object.entries(t.v1))if(s&&!(id in c)&&!fr.some(f=>f.id===id))fr.push(frameTexto(id,s,t.ver));
+  if(c.foto)poner('APIC',{id:'APIC',flags:[0,0],data:cat([[0],new TextEncoder().encode('image/jpeg\0'),[3,0],c.foto])});
+  const syn=n=>[n>>>21&127,n>>>14&127,n>>>7&127,n&127];
+  const partes=fr.map(f=>{const n=f.data.length;
+    return cat([new TextEncoder().encode(f.id),t.ver===4?syn(n):[n>>>24,n>>>16&255,n>>>8&255,n&255],f.flags,f.data])});
+  const body=cat(partes);
+  return cat([[73,68,51,t.ver,0,0],syn(body.length),body,buf.subarray(t.ini,t.fin)]);
+}
+
+let actual=null;
+const decir=s=>$('estado').textContent=s;
+function mostrar(blob){
+  const c=$('tapa');if(c.firstChild?.src)URL.revokeObjectURL(c.firstChild.src);
+  if(!blob){c.textContent='Sin foto';return}
+  const i=new Image();i.alt='Tapa de la canción';i.src=URL.createObjectURL(blob);c.replaceChildren(i);
+}
+let pedido=0;
+async function abrir(handle,boton){
+  const n=++pedido;
+  try{
+    const buf=new Uint8Array(await (await handle.getFile()).arrayBuffer()),t=leer(buf);
+    if(n!==pedido)return;
+    actual={handle,buf,t,foto:null,titulo:texto(t,'TIT2'),artista:texto(t,'TPE1')};
+    for(const b of $('lista').children)b.setAttribute('aria-current',b===boton);
+    $('titulo').value=actual.titulo;$('artista').value=actual.artista;
+    mostrar(imagen(t));$('editor').hidden=false;decir('');
+  }catch(e){actual=null;$('editor').hidden=true;decir('No pude abrir ese archivo: '+e.message)}
+}
+$('mp3').onclick=async()=>{
+  if(!window.showOpenFilePicker){decir('Este navegador no permite modificar archivos. Actualizá Chrome y probá de nuevo.');return}
+  let hs;
+  try{hs=await showOpenFilePicker({multiple:true,types:[{description:'MP3',accept:{'audio/mpeg':['.mp3']}}]})}
+  catch(e){if(e.name!=='AbortError')decir('No pude abrir el selector: '+e.message);return}
+  $('lista').replaceChildren(...hs.map(h=>{const b=document.createElement('button');b.textContent=h.name;b.onclick=()=>abrir(h,b);return b}));
+  abrir(hs[0],$('lista').firstChild);
+};
+$('foto').onchange=async e=>{
+  const f=e.target.files[0];e.target.value='';if(!f||!actual)return;
+  const a=actual;
+  try{
+    const img=await createImageBitmap(f),l=Math.min(img.width,img.height),s=Math.min(l,1000);
+    const cv=document.createElement('canvas');cv.width=cv.height=s;
+    const x=cv.getContext('2d');x.fillStyle='#fff';x.fillRect(0,0,s,s);
+    x.drawImage(img,(img.width-l)/2,(img.height-l)/2,l,l,0,0,s,s);
+    const blob=await new Promise(r=>cv.toBlob(r,'image/jpeg',.9));
+    a.foto=new Uint8Array(await blob.arrayBuffer());
+    if(a===actual){mostrar(blob);decir('Foto lista. Falta guardar.')}
+  }catch{decir('No pude leer esa imagen. Probá con un JPG o PNG.')}
+};
+$('guardar').onclick=async()=>{
+  if(!actual)return;
+  const a=actual,c={},tit=$('titulo').value.trim(),art=$('artista').value.trim();
+  if(tit!==a.titulo)c.TIT2=tit;
+  if(art!==a.artista)c.TPE1=art;
+  if(a.foto)c.foto=a.foto;
+  if(!Object.keys(c).length){decir('No hay cambios para guardar.');return}
+  $('guardar').disabled=true;
+  let w;
+  try{
+    const out=escribir(a.buf,a.t,c);
+    w=await a.handle.createWritable();
+    await w.write(out);await w.close();
+    Object.assign(a,{buf:out,t:leer(out),foto:null,titulo:tit,artista:art});
+    decir('Listo, modifiqué el archivo original.');
+  }catch(e){
+    try{await w?.abort()}catch{}
+    decir('No se pudo modificar ('+e.name+'). Elegí el archivo desde su carpeta y aceptá el permiso.');
+  }finally{$('guardar').disabled=false}
+};
+</script>
+</body></html>
